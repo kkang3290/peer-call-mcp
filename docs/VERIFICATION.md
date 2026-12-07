@@ -1,0 +1,104 @@
+# 验证记录
+
+日期：**2026-12-07**；版本：**0.3.0**。
+
+本页区分 PeerCall 改名后的回归验证与重命名前原型的真实模型联调，不把协议测试冒充模型调用，不公开私有日志、状态数据库、会话 ID 或本机配置。
+
+## PeerCall 回归测试：47 项通过
+
+```bash
+make test
+```
+
+在本仓库执行，**47 tests 全部通过**；将 `ResourceWarning` 视为错误。环境：macOS / Darwin 25.6.0，Python 3.15.0，SQLite 3.54.1。
+
+本次改名先验证预期失败，再实现新的公开标识：
+
+- MCP server name：`peer-call-mcp`。
+- MCP 配置键：`peercall`。
+- 资源 URI：`peercall://project`、`peercall://inbox`。
+- 默认状态目录：`~/.local/state/peer-call-mcp/<project-hash>/`。
+- 自动 worker 环境标记：`PEERCALL_WORKER=1`，仍禁止下游创建与派发。
+- 委派策略：一个主控按需调用其他 peers，模型结果返回主控。
+
+回归覆盖共享 SQLite 持久化、原子认领、租约 fencing、幂等去重、编辑范围冲突与 symlink 规范化、状态权限、结构化回执、失败检查验收门禁、同任务返工、两次审查拒绝熔断、有界等待、非覆盖配置生成、MCP stdio 协议与异常恢复。
+
+适配器测试实际启动受控子进程，覆盖权限参数、失败输出、超时、取消、输出上限、会话续聊；包括 Antigravity 原生 NDJSON 与 Codex 非 Git 项目参数。可选桌面 Bridge 以受控 MCP 进程验证项目匹配、同连接回收和发送不确定不重试。
+
+**常规测试不调用模型，也不消耗提供者额度。** 当前仅内置 Claude Code、Codex、Antigravity 三种 CLI；不据此宣称已支持任意 CLI 插件。
+
+## 官方 MCP SDK 互操作
+
+使用项目外独立安装的 `@modelcontextprotocol/sdk@1.32.2`，Node.js 24.14.1：
+
+```bash
+node scripts/verify-sdk.mjs /absolute/sdk/package/directory /absolute/python3
+```
+
+通过实际 stdio 进程验证：
+
+1. 三种控制身份共享同一个临时项目状态库。
+2. 工具枚举包含 `task_result`；目标枚举排除当前主控。
+3. 创建、认领、回执与验收；非认领者看不到 lease token。
+4. Prompt、`peercall://project` 资源与错误状态可用。
+
+成功输出：
+
+```text
+PASS: official MCP SDK → 3 stdio clients → shared SQLite → claim/receipt/accept, prompts/resources, errors
+```
+
+SDK 仅为可选测试依赖，安装禁用 scripts、固定版本，不随仓库捆绑；本次对其独立安装的 lockfile 重新执行 `npm audit --omit=dev`，结果 **0 vulnerabilities**。服务本身没有第三方运行依赖。
+
+## 重命名前原型：真实模型联调
+
+下面是本项目原型在同日完成的真实联调。公开重命名之后未为重复连接测试再次调用真实模型。
+
+### 真实 Claude Code 主控 → Codex + Antigravity
+
+启动真实 Claude Code CLI 模型会话，加载临时 MCP 配置，仅批准所需协作工具，不提供主控文件或 shell 内置工具。模型实际执行 9 次工具调用：
+
+```text
+hub_status
+  → task_create(codex)
+  → task_create(antigravity)
+  → task_dispatch(codex, cli)
+  → task_dispatch(antigravity, cli)
+  → task_result(codex)
+  → task_result(antigravity)
+  → task_decide(codex, accept)
+  → task_decide(antigravity, accept)
+```
+
+两个真实 CLI 均返回预期固定文本回执，任务最终均为 `accepted`；主控退出码 0，总计约 **38.7 秒**。结束后另行读取 SQLite 核对 requester、target、summary 与 accepted 状态，而非只相信模型陈述。
+
+### 真实 Claude 协作者与非 Git Codex
+
+以实际 MCP 测试客户端驱动真实 Claude CLI 协作者，以及非 Git 临时项目中的真实 Codex CLI，均返回预期回执并验收，合计 **10.37 秒**。
+
+这里的 MCP 控制身份不是控制模型，不能把“客户端指定 codex 身份”写成“真实 Codex 主控模型已经跑通”。
+
+### Antigravity 原生协议与续聊
+
+确认 `agy` 原生输入为：
+
+```json
+{"event":"user","message":{"role":"user","content":"任务正文"}}
+```
+
+使用 `--input-format stream-json --output-format stream-json --print ""`；`-p -` 不代表普通 stdin 输入。
+
+通过真实 MCP dispatch → 回执 → 验收 → followup → dispatch 完成两轮，复用同一个 `conversation_id`，最终 accepted，约 **19.28 秒**。使用 `--sandbox` 与 `--mode plan`，没有绕过权限。
+
+这些任务仅要求固定文本结构化回执，不读取业务源码、不修改文件。它们证明连通性、回执、验收和会话延续，不证明实际研发任务质量。
+
+## 尚未验证的范围
+
+- Codex / Antigravity 真实模型作为主控，自主选择 MCP 工具调用其他协作者。
+- 真实 Claude / Codex 原提供者会话续聊；受控夹具已覆盖，真实 Antigravity 续聊已测。
+- 用户日常交互会话的安装、热加载与人工验收。
+- 真实仓库编辑、长任务、自动 diff 核验、浏览器与截图能力。
+- Codex 桌面 App / CDP / 外部参考 Bridge 的真实端到端流程。
+- Windows/Linux 真机与 Python 3.11–3.14 多版本矩阵。
+
+路径预约不是 OS 隔离；模型回执不是修改事实的证明。仓库示例适配器默认禁用，编辑权限默认关闭；不会自动安装客户端配置或提交、推送、发布业务代码。

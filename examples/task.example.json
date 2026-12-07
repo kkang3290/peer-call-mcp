@@ -1,0 +1,12 @@
+{
+  "target": "codex",
+  "title": "独立检查认证接口的边界条件",
+  "instruction": "只读检查 src/auth 中的登录、权限和并发逻辑。仅报告可说明触发路径的实际缺陷；区分事实与推测。不改文件，不提交，不委派。",
+  "mode": "review",
+  "scopes": [],
+  "acceptance": [
+    "结论包括文件位置、触发条件与影响",
+    "列出真实执行或未执行的检查，不虚构通过结果"
+  ],
+  "idempotency_key": "auth-review-001"
+}

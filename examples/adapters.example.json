@@ -1,0 +1,27 @@
+{
+  "claude": {
+    "enabled": false,
+    "command": ["/absolute/path/to/claude"],
+    "allow_edit": false,
+    "timeout_seconds": 600
+  },
+  "codex": {
+    "enabled": false,
+    "command": ["/absolute/path/to/codex"],
+    "allow_edit": false,
+    "timeout_seconds": 600
+  },
+  "antigravity": {
+    "enabled": false,
+    "command": ["/absolute/path/to/agy"],
+    "allow_edit": false,
+    "timeout_seconds": 600
+  },
+  "codex_desktop": {
+    "enabled": false,
+    "command": ["/absolute/path/to/node", "/absolute/path/to/codex-bridge/app-bridge/server.mjs"],
+    "resolver_command": ["/absolute/path/to/python3", "-I", "/absolute/path/to/codex-bridge/scripts/server.py"],
+    "allow_edit": false,
+    "timeout_seconds": 600
+  }
+}

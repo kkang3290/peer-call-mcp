@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.sqlite3
+*.sqlite3-*
+.peercall/
+local-config/
+.env
+.env.*
+!.env.example
+adapters.local.json
+.DS_Store
+*.log
+*.jsonl
+.mcp.json
+.claude/settings.local.json
