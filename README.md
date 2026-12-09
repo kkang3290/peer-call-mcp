@@ -4,7 +4,7 @@
 
 通过 MCP，让当前 coding CLI 按需调用其他 CLI 协作者，统一派单、回收、续聊与验收。
 
-当前版本：**0.3.0** · Python **3.11+** · **零第三方运行依赖**
+当前版本：**0.4.0** · Python **3.11+** · **零第三方运行依赖**
 
 **一个 CLI 主控，调用所需的 CLI 协作者，结果返回主控。**
 
@@ -33,6 +33,7 @@ Codex/Antigravity 作为主控的目标列表与服务器身份已验证；未�
 - **提交回执不等于验收**：只有派单方核实后才能接受；存在失败检查时不能接受。
 - 同任务追加上下文、同提供者会话返工；只读审查被拒绝两次后熔断。
 - 显式启用的 Claude / Codex / Antigravity（`agy`）CLI 异步执行，支持查询、超时、取消和原会话追问。
+- 可选 `manual / suggest / auto` 协作策略：一次显式授权后按条件主动只读委派；服务端持久限制未收口任务与窗口调用预留次数，配置生成器同时交付项目规则和安装说明。
 - 可选接入参考包已有的 **Codex 桌面可见 Bridge**；项目不匹配、回执不确定时停止，不静默换通道。
 
 ## 必须理解的边界
@@ -87,7 +88,9 @@ python3 -I /绝对路径/peer-call-mcp/peer_call_mcp.py \
 新配置目录/
 ├── claude.json          # mcpServers.peercall
 ├── codex.toml           # [mcp_servers.peercall]
-└── antigravity.json     # mcpServers.peercall
+├── antigravity.json     # mcpServers.peercall
+├── peercall-rules.md    # 可合入项目指令的协作规则
+└── INSTALL-COLLABORATION.md # 手动安装/核验说明
 ```
 
 三份配置中项目和状态路径相同，`--client` 分别为 `claude`、`codex`、`antigravity`。
@@ -168,6 +171,32 @@ hub_status
 `task_create` 本身只建单，不启动模型；`task_dispatch` 才调用。目标未启用时应报告配置缺失，不能静默降级为人工排队或声称已开工。人工 `peer` 收件箱模式仍保留，但只在用户明确要求时使用。
 
 可选操作手册：[`skills/peercall-collaboration/SKILL.md`](skills/peercall-collaboration/SKILL.md)，服务也暴露 `collaborate` MCP prompt。
+
+### 让主控主动协作（可选）
+
+只连接 MCP 不等于模型会主动委派。新增策略将“适配器可用”“操作者允许主动调用”“主控何时调用”分开：
+
+| 模式 | 行为 |
+|---|---|
+| `manual` | 用户明确要求才委派；不传策略时保持原有行为 |
+| `suggest` | 主动建议具体子任务，确认后执行 |
+| `auto` | 一次授权后，在有独立并行调查、具体风险审查或排查受阻时主动只读委派 |
+
+将 [`examples/policy.example.json`](examples/policy.example.json) 复制到**目标项目外的私有新文件**，设置当前用户所有、权限 `0600`。示例默认 manual；同意提供者额度消耗后才显式改 auto，并与 adapter 配置一起生成新片段：
+
+```bash
+python3 -I /绝对路径/peer-call-mcp/peer_call_mcp.py \
+  --project /绝对路径/你的项目 \
+  --adapters /绝对路径/私有配置/adapters.json \
+  --policy /绝对路径/私有配置/collaboration.json \
+  config --output /绝对路径/全新输出目录
+```
+
+人工合并 MCP 片段，并按生成的 `INSTALL-COLLABORATION.md` 把短规则合入客户端实际加载的项目指令。**不会自动覆盖已有规则或配置；MCP prompt 可用不等于已加载。** agy 原生项目规则入口尚未验证，文档不猜路径。
+
+主控重启后，`hub_status.collaboration_policy` 显示有效模式、eligible_peers、额度和阻断原因。默认策略限制 2 个未收口任务、每 3600 秒 6 次调用预留；第一版 auto 仅 plan/review + cli，不跳过宿主审批。修改策略后须重启；接单 worker 不重新读取策略。
+
+限额按同一 state + requester 客户端标签计量，不是真实用户请求硬预算；未加载策略/旧版实例仍可能超额启动。策略下用户点名也不豁免硬限制，无策略部署保留原显式 edit/desktop 能力。完整规则、配置字段与恢复流程见 [主动协作说明](docs/AUTONOMY.md)。真实模型主动触发本次尚未联调，不把协议/受控测试当成该证明。
 
 ## 3. 启用 CLI 调用
 
@@ -285,6 +314,7 @@ node scripts/verify-sdk.mjs /绝对路径/node_modules/@modelcontextprotocol/sdk
 ```text
 peer_call_mcp.py                     # 单文件 MCP + SQLite + 显式适配器 + 配置生成器
 examples/adapters.example.json   # 默认全部禁用
+examples/policy.example.json     # 默认 manual 的私有策略模板
 examples/task.example.json       # 派单示例
 skills/peercall-collaboration/      # 可选各端共用协作 Skill
 rules/peercall-collaboration.md     # 可选精简规则，不自动安装

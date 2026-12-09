@@ -28,7 +28,22 @@
 
 `tools/list` 为当前主控生成 `task_create.target` 枚举，只包含其他客户端；服务端同样拒绝自身目标。自动 worker 不能新建或派发任务，结果应返回主控。
 
-用户要求调用且对应 CLI 已启用时，流程为 `task_create → task_dispatch(cli) → task_result → 主控核验 → task_decide`。不能把 queued 当作已经调用，也不能失败后静默改成人工收件箱。
+manual 下用户明确要求、suggest 下本次获得确认，或 auto 下满足主动协作条件且策略允许时，流程为 `task_create → task_dispatch(cli) → task_result → 主控核验 → task_decide`。不能把 queued 当作已经调用，也不能失败后静默改成人工收件箱。
+
+### 可选 collaboration_policy
+
+操作者可通过启动参数 `--policy` 加载项目外的私有 JSON 策略。`hub_status` 新增 `collaboration_policy`，不改变既有字段含义；详细契约见 [AUTONOMY.md](AUTONOMY.md)。
+
+- `mode` 为 manual/suggest/auto；`configured` 表示提供了策略。无策略时保持 manual 和原有显式 edit/desktop 权限，不新增硬限额。
+- `allowed_targets/allowed_modes/allowed_transports` 限制所有出站委派，包括用户点名的任务；auto 仅允许 plan/review + cli。适配器 enabled/allow_edit 仍单独校验。
+- `eligible_peers` 是目标白名单与已配置 CLI 的交集；旧 configured_peers/transports 仍仅表示适配器可用性，不证明真实认证可用。
+- `open_tasks/open_tasks_remaining` 统计除 accepted/cancelled 外的 requester 任务；create 和 accepted 的 followup 需要新名额。
+- `dispatches_used/dispatches_remaining/retry_after_seconds` 统计窗口内 claimed 事件的 cli/codex_desktop 预留，按任务 requester 而非事件 actor 计。跟进、失败和取消均不退款；peer claim 不计提供者调用。
+- `autonomous_ready/blockers` 是开始新只读 CLI 委派的快照；已排队任务由 dispatch 单独检查。`worker_context` 标识自动 worker；`guidance` 提供当前行为规则，`instruction_loading` 明确未验证宿主加载情况。
+
+计量范围为同一 state + requester 标签，不是聊天/用户回合。最终权限/额度检查与 claim 同事务完成；spawn 失败也保留预留。无策略实例不受新限额强制检查，但其 claim 历史会被受限实例计入；不同 state 不共享总预算。
+
+策略在主控启动时冻结，不通过工具参数修改、不由 worker 再读取。`task_claim/heartbeat/submit` 仍按接单方和租约校验，不把接单方的出站策略误用到入站人工 peer 工作。
 
 `task_result(task_id, wait_seconds=30)` 只在任务仍 running 时等待，状态改变即返回完整任务；超时仍返回 running，不重新派发、不自动验收。同步 stdio 连接可能被这次等待占用最多 30 秒，其他进程的连接独立。仅在仍 running 时继续等待，避免忙轮询。
 
@@ -99,6 +114,10 @@
 | DELIVERY_UNCERTAIN / interrupted | 桌面可能已经收到消息，但无法确认本轮结果 | 到桌面查已有会话，不重发 |
 | REVIEW_LIMIT | 两轮审查拒绝 | 交用户裁决 |
 | CHECKS_FAILED | 回执含真实失败检查 | 修复并重新提交，不能直接接受 |
+| INVALID_POLICY | 策略版本/字段/权限/路径无效 | 修正私有配置后重启；不回退成更宽权限 |
+| POLICY_DENIED | 出站目标、模式或通道不在白名单 | 操作者决定是否调整，不接受模型自报豁免 |
+| OPEN_TASK_LIMIT | 未收口任务超过策略限制 | 核验后收口既有任务，不盲目取消/验收 |
+| DISPATCH_LIMIT | 滚动窗口预留次数耗尽 | 报告等待秒数，不自动重试或换状态库 |
 
 CLI worker 总超时 1..3600 秒（默认 600），输出总量上限 2 MiB，超限失败，不截断后假装成功。
 桌面单次桥接 RPC 上限 30 秒且受整个 worker 超时约束。超时/取消只关闭本包启动的 Bridge 进程，不操控已运行的桌面模型。

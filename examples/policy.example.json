@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "mode": "manual",
+  "allowed_modes": ["plan", "review"],
+  "allowed_transports": ["cli"],
+  "max_open_tasks": 2,
+  "max_dispatches_per_window": 6,
+  "window_seconds": 3600
+}

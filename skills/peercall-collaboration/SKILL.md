@@ -1,11 +1,22 @@
 ---
 name: peercall-collaboration
-description: 使用 PeerCall MCP 在 Claude Code、Codex、Antigravity 间派单、接单、回收、验收与原任务返工。用于明确需要跨客户端独立交付的协作，不用于给普通小改附加多模型流程。
+description: 使用 PeerCall MCP 按 manual/suggest/auto 策略进行跨 CLI 派单、回收、验收与同会话返工。适用于有价值的独立并行调查、非平凡改动的聚焦审查或两条排查路径失败后的第二视角，不给普通小改附加多模型流程。
 ---
 
 # 各端协作
 
-使用 MCP `peercall`，先 `hub_status`。当前连接是一个主控，controller/client 由 `--client` 固定，只能调用 peers 中其他协作者；结果回当前主控，不做各端循环互派。自动 worker 不能新建或派发下游任务。
+使用 MCP `peercall`，非简单研发任务开始先 `hub_status`。当前连接是一个主控，controller/client 由 `--client` 固定，只能调用 peers 中其他协作者；结果回当前主控，不做各端循环互派。自动 worker 不能 create/dispatch/followup 继续出站委派。
+
+## 何时主动协作
+
+读取 `collaboration_policy`，以运行时配置而非安装时文案为准：
+- manual：用户明确要求才派单；suggest：先建议具体子任务，确认后执行。
+- auto：操作者预先授权后，独立且值得并行的调查、非平凡改动后的具体正确性风险审查、两种排查路径仍失败后的独立调查，可主动选择 eligible_peers；先简短说明目的，无需用户点名。仅 plan/review + cli。
+- 简单问答、局部小改、机械操作或交接无收益时自行完成；不强行凑齐模型，不按品牌假设能力，不附带主控预设结论。
+- 每条用户请求建议最多新建两个子任务，是行为约束而非服务端可验证的真实回合预算。所有出站调用还受白名单、未收口任务和持久调用预留次数限制；用户点名不豁免。
+- auto 不覆盖宿主权限或工具审批；目标缺失、额度不足或执行失败时不循环建单、不自动重试、不静默切换通道。非必要协作可自行完成并说明限制，用户明确要求的外部复核未完成则报告阻塞。
+
+Skill 或 MCP prompt 可用不等于已被客户端加载。安装方式与边界见项目 `docs/AUTONOMY.md`；本 Skill 不授予额外权限。
 
 ## 派单端
 
@@ -17,7 +28,7 @@ description: 使用 PeerCall MCP 在 Claude Code、Codex、Antigravity 间派单
    - `mode`: plan / review / edit，默认 review。
    - `scopes`: edit 必填、相对于项目的精确路径；禁止整仓根路径、隐藏目录、穿越与逃逸 symlink。
    - `idempotency_key`：给一次派单稳定键；重复请求不能换不同正文。
-3. 创建任务不会启动模型。用户要求调用/委派且目标在 configured_peers 中时，继续 `task_dispatch(transport="cli")`，不要停在排队，也不额外让用户手工接单。
+3. 创建任务不会启动模型。manual 下用户要求、suggest 下本次确认、或 auto 下满足触发条件且策略允许时，继续 `task_dispatch(transport="cli")`，不要停在排队，也不额外让用户手工接单。目标需适配器可用且在策略允许范围内；dispatch 事务内检查才是最终准入裁决。
 4. CLI 需要操作者预先启用，会消耗提供者额度。失败不得自动换通道。只有用户明确要求人工协作时才保留 peer 收件箱；桌面 Bridge 仅明确选择时使用。
 5. 用 `task_result(wait_seconds=30)` 等实际结果，仍 running 才继续等；不要忙轮询。`task_get` 查上下文；`task_message` 只是记消息，不是自动续聊。
 
