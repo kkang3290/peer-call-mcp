@@ -43,6 +43,7 @@ Skill 或 MCP prompt 可用不等于已被客户端加载。安装方式与边�
 ## 验收端
 
 - submitted 仅是回执，不是通过。自己核对 diff、改动范围、调用方和真实测试。
+- 验收和拒绝都必须把已核验响应顶层的 `attempt` 传入 `task_decide.expected_attempt`。遇到 `STALE_ATTEMPT` 时重新读取并核验新回执，不能只更新参数重试。
 - 通过则 `task_decide accept`；有失败检查时服务拒绝接受。
 - 不通过则 `task_decide reject`，reason 写具体触发路径和修正点。
 - `task_followup` 给下一轮任务；CLI/桌面还需显式 dispatch 才会执行，并复用原提供者会话。
@@ -55,7 +56,7 @@ Skill 或 MCP prompt 可用不等于已被客户端加载。安装方式与边�
 - 发送不确定：不重发，核对桌面既有会话。
 - failed/interrupted：旧执行者可能仍在运行；先查清并停止，不自动重派。
 - 取消：派单方 `task_cancel`；后台 CLI 会停止自己启动的进程。peer/桌面必须人工停止，不当作回滚。
-- 仅人工 peer 接单流程保留一层只读子任务，自动 CLI worker 不得创建下游任务；子任务收口后父任务才能提交。可写隔离使用不同 worktree 的独立项目中枢。
+- 仅在父任务原轮次的人工 peer 租约有效时创建或返工一层只读子任务。子任务收口后父任务才能提交。可写隔离使用不同 worktree 的独立项目中枢。
 
 ## 回执示例
 

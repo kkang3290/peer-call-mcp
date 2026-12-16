@@ -66,6 +66,33 @@ class ProtocolTests(unittest.TestCase):
         state = pathlib.Path(json.loads(result.stdout)["hub"]["state"])
         self.assertEqual(state.parent, (home / ".local/state/peer-call-mcp").resolve())
 
+    def test_project_case_aliases_share_default_state_only_on_insensitive_volumes(self):
+        alias = self.project.with_name("PROJECT")
+        insensitive = alias.exists()
+        alias.mkdir(exist_ok=True)
+        home = pathlib.Path(self.tmp.name) / "home"
+        def status(project):
+            command = [*self.cmd[:3], "--project", str(project), "call", "hub_status"]
+            result = subprocess.run(command, env=dict(os.environ, HOME=str(home)), capture_output=True,
+                                    text=True, check=True, timeout=10)
+            return json.loads(result.stdout)
+        first, second = status(self.project), status(alias)
+        self.assertEqual(first["state"] == second["state"], insensitive)
+        self.assertEqual(first["project"] == second["project"], insensitive)
+
+    def test_codex_toml_roundtrips_non_bmp_project_paths(self):
+        import tomllib
+        project = self.project / "Demo🎯"
+        project.mkdir()
+        output = self.project / "generated"
+        command = [*self.cmd[:3], "--project", str(project), "config", "--output", str(output)]
+        subprocess.run(command, capture_output=True, check=True, timeout=10)
+        try:
+            args = tomllib.loads((output / "codex.toml").read_text())["mcp_servers"]["peercall"]["args"]
+        except tomllib.TOMLDecodeError as exc:
+            self.fail(str(exc))
+        self.assertEqual(args[args.index("--project") + 1], str(project))
+
     def test_each_controller_advertises_only_the_other_two_targets(self):
         for client, expected in [("claude", ["codex", "antigravity"]),
                                  ("codex", ["claude", "antigravity"]),

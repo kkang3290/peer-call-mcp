@@ -105,7 +105,7 @@ PeerCall 提供调用能力；主控模型决定何时使用。`--policy` 将**�
 
 ```text
 hub_status → task_create → task_dispatch(cli)
-           → task_result → 主控核验证据 → task_decide
+           → task_result → 主控核验证据 → task_decide(expected_attempt=已核验轮次)
 ```
 
 没有目标或额度不足时，不循环建单、不切通道、不把 queued 宣称为已开工。非必要协作可以自行完成并说明限制；用户明确要求外部复核而无法完成时，要报告未完成项。

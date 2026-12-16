@@ -6,6 +6,7 @@ import threading
 from unittest.mock import patch
 import importlib.util
 import pathlib
+import sqlite3
 import tempfile
 import unittest
 
@@ -52,6 +53,65 @@ class HubTests(unittest.TestCase):
         with self.assertRaisesRegex(m.Fault, "PROJECT_MISMATCH"):
             m.Hub(other, self.state, "codex")
 
+    def test_startup_tolerates_sqlite_removing_last_connection_sidecar(self):
+        sidecar = self.state.resolve() / "hub.sqlite3-shm"
+        sidecar.touch(mode=0o600)
+        exists = pathlib.Path.exists
+        def disappearing(path):
+            present = exists(path)
+            if present and path == sidecar:
+                path.unlink()
+            return present
+        with patch.object(pathlib.Path, "exists", disappearing):
+            try:
+                peer = self.peer("codex")
+            except FileNotFoundError:
+                self.fail("SQLite removed a transient sidecar during startup")
+        self.assertEqual(peer.list_tasks(), [])
+
+    def test_startup_retries_busy_wal_transition_on_fresh_state(self):
+        connect = sqlite3.connect
+        class FirstWriterBusy(sqlite3.Connection):
+            busy = True
+            def execute(self, sql, *args):
+                if sql.upper() == "PRAGMA JOURNAL_MODE=WAL" and FirstWriterBusy.busy:
+                    FirstWriterBusy.busy = False
+                    error = sqlite3.OperationalError("database is locked")
+                    error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                    raise error
+                return super().execute(sql, *args)
+        def competing_startup(*args, **kwargs):
+            return connect(*args, **kwargs, factory=FirstWriterBusy)
+        with patch.object(sqlite3, "connect", competing_startup):
+            try:
+                hub = m.Hub(self.project, self.root / "fresh", "codex")
+            except sqlite3.OperationalError as exc:
+                self.fail(f"Transient WAL contention prevented startup: {exc}")
+        with hub.connect() as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+
+    def test_decision_requires_the_attempt_that_was_reviewed(self):
+        task = self.task()
+        self.submit(self.peer("codex"), task)
+        args = dict(task_id=task["id"], decision="accept", reason="Reviewed")
+        with self.assertRaisesRegex(m.Fault, "INVALID_INPUT"):
+            self.hub.call("task_decide", args)
+        self.assertEqual(self.hub.get(task["id"])["status"], "submitted")
+
+    def test_stale_window_cannot_accept_or_reject_a_different_receipt(self):
+        task = self.task()
+        self.submit(self.peer("codex"), task)
+        reviewed = self.hub.get(task["id"])
+        other = self.peer("claude")
+        other.decide(task["id"], "reject", "One more check", expected_attempt=1)
+        other.followup(task["id"], "Inspect retries")
+        self.submit(self.peer("codex"), task)
+        for decision in ("accept", "reject"):
+            with self.assertRaisesRegex(m.Fault, "STALE_ATTEMPT"):
+                self.hub.call("task_decide", dict(task_id=task["id"], decision=decision,
+                              reason="First round", expected_attempt=reviewed["attempt"]))
+        self.assertEqual(self.hub.get(task["id"])["status"], "submitted")
+
     def test_only_assignee_can_claim_and_only_requester_can_accept(self):
         task = self.task()
         with self.assertRaisesRegex(m.Fault, "FORBIDDEN"):
@@ -59,8 +119,8 @@ class HubTests(unittest.TestCase):
         self.submit(self.peer("codex"), task)
         self.assertEqual(self.hub.get(task["id"])["status"], "submitted")
         with self.assertRaisesRegex(m.Fault, "FORBIDDEN"):
-            self.peer("codex").decide(task["id"], "accept", "Looks fine")
-        self.assertEqual(self.hub.decide(task["id"], "accept", "Verified locally")["status"], "accepted")
+            self.peer("codex").decide(task["id"], "accept", "Looks fine", expected_attempt=1)
+        self.assertEqual(self.hub.decide(task["id"], "accept", "Verified locally", expected_attempt=1)["status"], "accepted")
 
     def test_claim_is_atomic_across_connections(self):
         task = self.task()
@@ -95,6 +155,36 @@ class HubTests(unittest.TestCase):
         self.assertEqual(second["target"], "antigravity")
         self.assertEqual(self.task(mode="review")["mode"], "review")
 
+    def test_scope_case_matches_volume_for_existing_and_future_files(self):
+        src = self.project / "Src"
+        src.mkdir()
+        (src / "App.py").touch()
+        insensitive = (self.project / "src" / "app.py").exists()
+        for first, second in (("Src/App.py", "src/app.py"), ("Future", "future/new.py")):
+            with self.subTest(first=first):
+                self.task(mode="edit", scopes=[first])
+                if insensitive:
+                    with self.assertRaisesRegex(m.Fault, "SCOPE_CONFLICT"):
+                        self.task(mode="edit", scopes=[second])
+                else:
+                    self.task(mode="edit", scopes=[second])
+
+    def test_receipt_uses_volume_case_rules_for_scope_membership(self):
+        (self.project / "Src").mkdir()
+        task = self.task(mode="edit", scopes=["Src"])
+        peer = self.peer("codex")
+        token = peer.claim(task["id"])["lease_token"]
+        def submit():
+            return peer.submit(task["id"], token, "Edited", ["src/a.py"], [], [])
+        if (self.project / "src").exists():
+            try:
+                self.assertEqual(submit()["status"], "submitted")
+            except m.Fault as exc:
+                self.fail(str(exc))
+        else:
+            with self.assertRaisesRegex(m.Fault, "OUT_OF_SCOPE"):
+                submit()
+
     def test_path_traversal_absolute_and_symlink_escapes_are_rejected(self):
         (self.project / "escape").symlink_to(self.root, target_is_directory=True)
         for path in ["../secret", str(self.root), "escape/private", ".git/config", ".peercall/x"]:
@@ -125,7 +215,7 @@ class HubTests(unittest.TestCase):
         task = self.task()
         for round_no in (1, 2):
             self.submit(self.peer("codex"), task)
-            self.hub.decide(task["id"], "reject", "Still unsafe")
+            self.hub.decide(task["id"], "reject", "Still unsafe", expected_attempt=round_no)
             if round_no == 1:
                 task = self.hub.followup(task["id"], "Check retry safety")
                 self.assertEqual(task["status"], "queued")
@@ -145,6 +235,38 @@ class HubTests(unittest.TestCase):
             self.peer("antigravity").create("claude", "nested", "nested", parent_id=child["id"])
         with self.assertRaisesRegex(m.Fault, "CHILD_ACTIVE"):
             self.peer("codex").submit(parent["id"], parent_claim["lease_token"], "done", [], [], [])
+
+    def test_only_manual_peer_parents_allow_children(self):
+        peer = self.peer("codex")
+        for transport in ("cli", "codex_desktop"):
+            with self.subTest(transport=transport):
+                parent = self.task()
+                with peer.connect(write=True) as db:
+                    peer._claim(db, peer._load(db, parent["id"]), 90, transport)
+                with self.assertRaisesRegex(m.Fault, "PARENT_INACTIVE"):
+                    peer.create("antigravity", "Review", "Check", parent_id=parent["id"])
+
+    def test_child_cannot_reopen_after_parent_submit_close_or_new_attempt(self):
+        peer = self.peer("codex")
+        for status in ("submitted", "cancelled", "accepted", "new_attempt"):
+            with self.subTest(status=status):
+                parent = self.task()
+                claim = peer.claim(parent["id"])
+                child = peer.create("antigravity", "Inspect", "Read", parent_id=parent["id"])
+                self.submit(self.peer("antigravity"), child)
+                peer.decide(child["id"], "accept", "Checked", expected_attempt=1)
+                if status == "cancelled":
+                    self.hub.cancel(parent["id"], "Stop")
+                else:
+                    peer.submit(parent["id"], claim["lease_token"], "Done", [], [], [])
+                    if status != "submitted":
+                        self.hub.decide(parent["id"], "accept", "Done", expected_attempt=1)
+                    if status == "new_attempt":
+                        self.hub.followup(parent["id"], "New scope of review")
+                        peer.claim(parent["id"])
+                with self.assertRaisesRegex(m.Fault, "PARENT_INACTIVE"):
+                    peer.followup(child["id"], "More work")
+                self.assertEqual(peer.get(child["id"])["status"], "accepted")
 
     def test_messages_are_durable_and_cancel_fences_submission(self):
         task = self.task()
@@ -175,7 +297,7 @@ class HubTests(unittest.TestCase):
     def test_original_instruction_remains_in_audit_history_after_followup(self):
         task = self.task()
         self.submit(self.peer("codex"), task)
-        self.hub.decide(task["id"], "reject", "Check retry path")
+        self.hub.decide(task["id"], "reject", "Check retry path", expected_attempt=1)
         self.hub.followup(task["id"], "Now focus on retries")
         history = self.hub.get(task["id"])["history"]
         self.assertEqual(history[0]["body"].get("instruction"), "Inspect API contracts")

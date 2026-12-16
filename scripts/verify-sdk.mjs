@@ -52,8 +52,17 @@ try {
     task_id: task.id, lease_token: claim.lease_token, summary: 'SDK transport contract verified',
     changed_paths: [], checks: [{ command: 'SDK roundtrip', outcome: 'passed' }], risks: [],
   });
-  assert.equal((await call('claude', 'task_get', { task_id: task.id })).status, 'submitted');
-  await call('claude', 'task_decide', { task_id: task.id, decision: 'accept', reason: 'Verified via official SDK' });
+  const reviewed = await call('claude', 'task_get', { task_id: task.id });
+  assert.equal(reviewed.status, 'submitted');
+  assert.equal(reviewed.receipt.summary, 'SDK transport contract verified');
+  const decision = { task_id: task.id, decision: 'accept', reason: 'Verified via official SDK' };
+  const stale = await clients.get('claude').callTool({
+    name: 'task_decide', arguments: { ...decision, expected_attempt: reviewed.attempt + 1 },
+  });
+  assert.equal(stale.isError, true);
+  assert.match(stale.structuredContent.error, /STALE_ATTEMPT/);
+  const accepted = await call('claude', 'task_decide', { ...decision, expected_attempt: reviewed.attempt });
+  assert.equal(accepted.status, 'accepted');
   const ui = await call('codex', 'task_create', { target: 'antigravity', title: 'UI review', instruction: 'Review empty states' });
   const uiClaim = await call('antigravity', 'task_claim', { task_id: ui.id });
   await call('antigravity', 'task_submit', {

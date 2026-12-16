@@ -32,7 +32,7 @@ if provider in ("antigravity", "antigravity_error"):
                      "response": json.dumps(receipt), "num_turns": 1}}))
     sys.exit(0)
 
-if provider in ("claude", "codex", "slow", "invalid", "overflow", "crash"):
+if provider in ("claude", "codex", "slow", "invalid", "overflow", "crash", "missing_session", "changed_session"):
     prompt = sys.stdin.read()
     if provider == "slow":
         print("started", flush=True)
@@ -58,7 +58,11 @@ if provider in ("claude", "codex", "slow", "invalid", "overflow", "crash"):
         assert "--ignore-user-config" in args and "--json" in args
         assert "--skip-git-repo-check" in args, "Explicit project binding must also work outside Git repositories"
         assert "--dangerously-bypass-approvals-and-sandbox" not in args
-        print(json.dumps({"type": "thread.started", "thread_id": SESSION}))
+        if provider == "changed_session" and "resume" in args:
+            assert args[args.index("resume") + 1] == SESSION
+            SESSION = "11111111-2222-4333-8444-555555555555"
+        if provider != "missing_session":
+            print(json.dumps({"type": "thread.started", "thread_id": SESSION}))
         print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(receipt)}}))
         print(json.dumps({"type": "turn.completed"}))
     sys.exit(0)
@@ -84,6 +88,8 @@ for line in sys.stdin:
         elif tool == "codex_threads":
             value = [{"threadId": SESSION, "project": "fixture-project", "cwd": project}]
         elif tool in ("codex_new", "codex_send"):
+            if provider == "wrong_thread" and tool == "codex_send":
+                SESSION = "11111111-2222-4333-8444-555555555555"
             value = {"threadId": None if provider == "uncertain" else SESSION, "sentAt": "2026-12-07T01:00:00Z"}
         elif tool == "codex_result":
             value = {"status": "done", "messages": [{"role": "assistant", "text": json.dumps(receipt), "final": True}], "images": []}

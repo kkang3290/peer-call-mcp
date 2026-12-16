@@ -16,7 +16,7 @@
 | `task_claim` | task_id | 仅接单端原子认领 queued；可选 lease_seconds=30..3600，默认 300 |
 | `task_heartbeat` | task_id, lease_token | 仅当前有效接单租约续期；沿用认领时长 |
 | `task_submit` | task_id, lease_token, summary, changed_paths, checks, risks | 提交结构化回执，状态变 submitted |
-| `task_decide` | task_id, decision, reason | 仅派单方验收：accept/reject；失败检查禁止接受 |
+| `task_decide` | task_id, expected_attempt, decision, reason | 派单方只能接受或拒绝所核验的轮次，失败检查禁止接受 |
 | `task_followup` | task_id, instruction | 派单方将 accepted/rejected 任务排到下一轮，保留任务与提供者会话 |
 | `task_message` | task_id, body | 参与方追加持久上下文；不是自动发送新一轮消息 |
 | `task_cancel` | task_id, reason | 派单方取消非 accepted 任务及未收口子任务；不是回滚 |
@@ -63,9 +63,9 @@ manual 下用户明确要求、suggest 下本次获得确认，或 auto 下满�
 
 - `target`: claude/codex/antigravity，不能与派单者相同。
 - `mode`: plan/review/edit，默认 review。计划与审查的回执不能声明修改文件。
-- `scopes`: edit 必填。使用精确相对路径，不支持 glob、仓库根目录、隐藏目录、绝对路径或越界 symlink。内部 symlink 会规范化到真实路径再检查冲突。
+- `scopes`: edit 必填。使用精确相对路径，不支持 glob、仓库根目录、隐藏目录、绝对路径或越界 symlink。内部 symlink 会规范化到真实路径再检查冲突。预约和回执校验均遵循项目卷的大小写规则，尚未创建的路径也参与比较。
 - `acceptance`: 验收点数组，建议填写。服务不会让另一个模型自动裁定自然语言验收点是否已满足。
-- `parent_id`: 可选，仅人工 peer 流程。只有 running 父任务的接单方可创建子任务，最多一层；同项目仅允许只读子任务。自动 CLI worker 不允许创建任何下游任务。
+- `parent_id`: 可选，仅人工 peer 流程。只有 running 父任务的接单方可创建一层只读子任务。子任务绑定创建时的 `parent_attempt`，只有该轮人工租约有效时才能认领、续期、提交或返工。旧数据缺少绑定时按第 1 轮处理。
 - `idempotency_key`: 可选、最多 128 字符，同一派单者范围内唯一。相同参数重复调用返回原任务；相同键不同参数报冲突。**重试派单应使用它**，不要在发送回执不确定时换键重发。
 - `title` 最多 200 字符，instruction 最多 100,000；数组最多 100 项、单项最多 4096。
 
@@ -90,10 +90,23 @@ manual 下用户明确要求、suggest 下本次获得确认，或 auto 下满�
 - `summary` 最多 200,000 字符。checks 每项包含 command、outcome，可选 detail；outcome 仅 passed/failed/skipped。
 - lease_token 只在成功认领时返回，其他查询隐藏它。它是同本机协作的 fencing token，不是隔离 OS 同用户恶意进程的认证系统。
 - 租约过期转 interrupted；不重新排队。旧执行者失去提交和心跳资格。
-- 接单方不能接受自己的回执；第各端可以查看本项目任务，但不能代替参与方写消息/变更状态。
+- 接单方不能接受自己的回执。各端可以查看本项目任务，但不能代替参与方写消息或变更状态。
 - `skipped` 不冒充通过；服务允许派单者在明确知悉跳过项后接受，是否必须补验由验收标准决定。
 
-## 返工与两轮熔断
+## 验收、返工与两轮熔断
+
+0.5 起，`task_decide` 的 `expected_attempt` 是必填正整数。核验 `task_result` 或 `task_get` 返回的回执时，保留该次响应顶层的 `attempt`。例如核验过第 2 轮后可调用以下参数。
+
+```json
+{
+  "task_id": "任务 UUID",
+  "expected_attempt": 2,
+  "decision": "accept",
+  "reason": "已核对本轮改动与测试结果"
+}
+```
+
+接受和拒绝都在写事务中比对轮次。另一个窗口若已推进任务，旧决定会收到 `STALE_ATTEMPT`，必须重新获取并核验回执，不能直接替换参数重试。
 
 `task_decide reject` → `task_followup` → peer 再认领或显式 dispatch。
 
@@ -114,6 +127,10 @@ manual 下用户明确要求、suggest 下本次获得确认，或 auto 下满�
 | DELIVERY_UNCERTAIN / interrupted | 桌面可能已经收到消息，但无法确认本轮结果 | 到桌面查已有会话，不重发 |
 | REVIEW_LIMIT | 两轮审查拒绝 | 交用户裁决 |
 | CHECKS_FAILED | 回执含真实失败检查 | 修复并重新提交，不能直接接受 |
+| STALE_ATTEMPT | 验收轮次过期 | 重新读取并核验当前回执 |
+| PARENT_INACTIVE | 原父任务轮次未在人工接单中 | 停止该子任务，核对父任务的状态与轮次 |
+| SESSION_MISSING | CLI 缺少有效会话标识，或旧自动任务缺少续聊标识 | 核对原提供者会话，禁止自动新开 |
+| SESSION_MISMATCH | 续聊返回了不同会话 | 保留原 ID，人工核实投递，桌面任务按 interrupted 处理 |
 | INVALID_POLICY | 策略版本/字段/权限/路径无效 | 修正私有配置后重启；不回退成更宽权限 |
 | POLICY_DENIED | 出站目标、模式或通道不在白名单 | 操作者决定是否调整，不接受模型自报豁免 |
 | OPEN_TASK_LIMIT | 未收口任务超过策略限制 | 核验后收口既有任务，不盲目取消/验收 |

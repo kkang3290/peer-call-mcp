@@ -154,14 +154,14 @@ class PolicyTests(unittest.TestCase):
         self.submit(self.peer("codex"), second)
         with self.assertRaisesRegex(m.Fault, "OPEN_TASK_LIMIT"):
             hub.create("codex", "Three", "Read")
-        hub.decide(second["id"], "accept", "Verified")
+        hub.decide(second["id"], "accept", "Verified", expected_attempt=1)
         hub.create("codex", "Three", "Read")
 
     def test_followup_reopening_an_accepted_task_needs_a_slot(self):
         hub = self.limited(max_open_tasks=1)
         task = hub.create("codex", "One", "Read")
         self.submit(self.peer("codex"), task)
-        hub.decide(task["id"], "accept", "Verified")
+        hub.decide(task["id"], "accept", "Verified", expected_attempt=1)
         blocker = hub.create("codex", "Two", "Read")
         with self.assertRaisesRegex(m.Fault, "OPEN_TASK_LIMIT"):
             hub.followup(task["id"], "Read another case")
@@ -169,7 +169,7 @@ class PolicyTests(unittest.TestCase):
         hub.cancel(blocker["id"], "No work started")
         hub.followup(task["id"], "Read another case")
         self.submit(self.peer("codex"), task)
-        hub.decide(task["id"], "reject", "Inspect another case")
+        hub.decide(task["id"], "reject", "Inspect another case", expected_attempt=2)
         self.assertEqual(hub.followup(task["id"], "Read final case")["status"], "queued")
 
     def test_policy_snapshot_survives_file_replacement_until_restart(self):
@@ -193,7 +193,7 @@ class PolicyTests(unittest.TestCase):
     def test_worker_cannot_reactivate_old_delegations(self):
         task = self.task()
         self.submit(self.peer("codex"), task)
-        self.hub.decide(task["id"], "accept", "Verified")
+        self.hub.decide(task["id"], "accept", "Verified", expected_attempt=1)
         with patch.dict(os.environ, {"PEERCALL_WORKER": "1"}):
             with self.assertRaisesRegex(m.Fault, "DEPTH_LIMIT"):
                 self.hub.followup(task["id"], "Do more")
@@ -225,7 +225,7 @@ class PolicyTests(unittest.TestCase):
         hub.dispatch(task["id"], "cli")
         done = self.wait_done(hub, task["id"])
         self.assertEqual(done["status"], "submitted", done)
-        hub.decide(task["id"], "accept", "Verified")
+        hub.decide(task["id"], "accept", "Verified", expected_attempt=1)
         hub.followup(task["id"], "Inspect more")
         # Popen is the external side-effect boundary. The real transaction/claim remains intact.
         with patch.object(m.subprocess, "Popen", side_effect=OSError("controlled spawn failure")):
@@ -267,11 +267,11 @@ class PolicyTests(unittest.TestCase):
         legacy.dispatch(task["id"], "cli")
         done = self.wait_done(legacy, task["id"])
         self.assertEqual(done["status"], "submitted", done)
-        legacy.decide(task["id"], "accept", "Verified")
+        legacy.decide(task["id"], "accept", "Verified", expected_attempt=1)
         legacy.followup(task["id"], "Manual continuation")
         manual = self.peer("codex").claim(task["id"])
         self.peer("codex").submit(task["id"], manual["lease_token"], summary="Read", changed_paths=[], checks=[], risks=[])
-        legacy.decide(task["id"], "accept", "Verified manual continuation")
+        legacy.decide(task["id"], "accept", "Verified manual continuation", expected_attempt=2)
         self.assertEqual(hub.status()["collaboration_policy"]["dispatches_used"], 1)
         receiver = m.Hub(self.project, self.state, "codex", policy=self.policy_path)
         self.assertEqual(receiver.status()["collaboration_policy"]["dispatches_used"], 0)
@@ -284,7 +284,7 @@ class PolicyTests(unittest.TestCase):
         task = hub.create("codex", "One", "Read")
         hub.dispatch(task["id"], "cli")
         self.assertEqual(self.wait_done(hub, task["id"])["status"], "submitted")
-        hub.decide(task["id"], "accept", "Verified")
+        hub.decide(task["id"], "accept", "Verified", expected_attempt=1)
         with hub.connect(write=True) as db:
             db.execute("UPDATE events SET at=? WHERE kind='claimed'", (time.time() - 3601,))
         second = hub.create("codex", "Two", "Read")
@@ -358,7 +358,7 @@ class PolicyTests(unittest.TestCase):
         hub.dispatch(task["id"], "codex_desktop")
         done = self.wait_done(hub, task["id"])
         self.assertEqual(done["status"], "submitted", done)
-        hub.decide(task["id"], "accept", "Verified")
+        hub.decide(task["id"], "accept", "Verified", expected_attempt=1)
         other = hub.create("codex", "Read", "Inspect API")
         with self.assertRaisesRegex(m.Fault, "DISPATCH_LIMIT"):
             hub.dispatch(other["id"], "cli")
